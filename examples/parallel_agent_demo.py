@@ -1,29 +1,51 @@
 """Parallel inference demo: stream Gemma 4 E2B-it responses while running fast decisions
-simultaneously on the EXACT same ~3.6 GB shared quantized weights.
+concurrently on the same ~3.6 GB shared quantized weights.
+
+Usage:
+    python examples/parallel_agent_demo.py
+    ADAPTER_SOURCE="<hf-user>/gemma-4-E2B-it-UD-MLX-4bit-decision" ADAPTER_SUBFOLDER="balanced" python examples/parallel_agent_demo.py
 """
 
 from __future__ import annotations
 
+import os
 import threading
 import time
+from pathlib import Path
 
 import mlx.core as mx
 
 from gemma_decision_mlx import SharedGemma4Engine
-from gemma_decision_mlx.extract import resolve_hf_snapshot
+
+BASE_MODEL = "unsloth/gemma-4-E2B-it-UD-MLX-4bit"
+BASE_REVISION = "4d0996cddd2f1fd9a28a9c76643b5a2bdbb51feb"
+
+
+def _default_adapter_args() -> tuple[str, str | None]:
+    if os.environ.get("ADAPTER_SOURCE"):
+        return os.environ["ADAPTER_SOURCE"], os.environ.get("ADAPTER_SUBFOLDER")
+    for local in ("hf_release/balanced", "adapters/balanced"):
+        if (Path(local) / "adapter_config.json").is_file():
+            return local, None
+    return "hf_release", "balanced"
 
 
 def main() -> None:
-    base_model = str(resolve_hf_snapshot("unsloth/gemma-4-E2B-it-UD-MLX-4bit"))
-    engine = SharedGemma4Engine.from_pretrained(base_model, "adapters/balanced")
+    adapter_source, subfolder = _default_adapter_args()
+    engine = SharedGemma4Engine.from_pretrained(
+        BASE_MODEL,
+        adapter_source,
+        adapter_subfolder=subfolder,
+        base_revision=BASE_REVISION,
+    )
     print(
-        f"Loaded shared model + adapter ({engine.adapter.memory_bytes()/1e6:.1f} MB) | "
-        f"active={mx.get_active_memory()/1e6:.1f} MB"
+        f"Loaded shared model + adapter ({engine.adapter.memory_bytes() / 1e6:.1f} MB) | "
+        f"active={mx.get_active_memory() / 1e6:.1f} MB"
     )
 
     t0 = time.perf_counter()
 
-    def generate_worker():
+    def generate_worker() -> None:
         print("\n[LLM Stream Start]")
         for chunk in engine.stream_generate(
             "Write a short 3-sentence summary of why Apple Silicon unified memory helps local AI.",
@@ -32,10 +54,10 @@ def main() -> None:
             apply_chat_template=True,
         ):
             print(chunk, end="", flush=True)
-        print(f"\n[LLM Stream End @ {(time.perf_counter() - t0)*1000:.0f} ms]")
+        print(f"\n[LLM Stream End @ {(time.perf_counter() - t0) * 1000:.0f} ms]")
 
-    def decision_worker():
-        time.sleep(0.05)  # Fire right in the middle of LLM generation!
+    def decision_worker() -> None:
+        time.sleep(0.05)  # Fire mid-generation
         samples = [
             "Help! My payouts have been failing for 3 days!",
             "Could I get a quote for 500 enterprise seats next quarter?",
@@ -47,7 +69,10 @@ def main() -> None:
                 {
                     "state": text,
                     "questions": {
-                        "urgent": {"type": "noul", "instructions": "Does the customer need an answer today?"},
+                        "urgent": {
+                            "type": "noul",
+                            "instructions": "Does the customer need an answer today?",
+                        },
                         "route": {
                             "type": "choice",
                             "instructions": "Which team should handle this message?",
@@ -63,7 +88,7 @@ def main() -> None:
             )
             dt_ms = (time.perf_counter() - t_req) * 1000.0
             print(
-                f"\n  [Decision #{idx} @ {(time.perf_counter() - t0)*1000:.0f} ms ({dt_ms:.1f} ms)] "
+                f"\n  [Decision #{idx} @ {(time.perf_counter() - t0) * 1000:.0f} ms ({dt_ms:.1f} ms)] "
                 f"urgent={resp.answers['urgent'].noul:.3f}, "
                 f"route={resp.answers['route'].choice} (conf={resp.answers['route'].confidence:.3f})"
             )
@@ -76,8 +101,8 @@ def main() -> None:
     t_dec.join()
 
     print(
-        f"\nPeak MLX memory across parallel run: {mx.get_peak_memory()/1e6:.1f} MB "
-        f"(active: {mx.get_active_memory()/1e6:.1f} MB)"
+        f"\nPeak MLX memory across parallel run: {mx.get_peak_memory() / 1e6:.1f} MB "
+        f"(active: {mx.get_active_memory() / 1e6:.1f} MB)"
     )
     engine.close()
 

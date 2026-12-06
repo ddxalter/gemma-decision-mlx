@@ -72,17 +72,18 @@ def extract(
 
 @app.command()
 def ask(
-    adapter_dir: Path = typer.Argument(..., help="Path to extracted SVQ-LoRA adapter directory"),
+    adapter_dir: str = typer.Argument(..., help="Local adapter directory or Hugging Face repo ID"),
     state: str = typer.Option(..., "--state", help="State text (or JSON object/list)"),
     noul: list[str] = typer.Option([], "--noul", help="Yes/no question"),
     choice: list[str] = typer.Option([], "--choice", help="Choice question as 'Question?=opt1,opt2,opt3'"),
     score: list[str] = typer.Option([], "--score", help="Score question as 'Question?=low,mid,high'"),
     base_model: str = typer.Option(DEFAULT_BASE_MLX, help="Unsloth MLX base model path or HF repo ID"),
+    subfolder: Optional[str] = typer.Option(None, help="Adapter subfolder (e.g. compact, balanced, high)"),
+    revision: Optional[str] = typer.Option(None, help="Optional HF revision for adapter repo"),
     as_json: bool = typer.Option(False, "--json", help="Print full JSON response"),
 ):
     """Evaluate one or more decision questions on a state."""
     from .engine import SharedGemma4Engine
-    from .extract import resolve_hf_snapshot
 
     questions = {}
     for idx, q in enumerate(noul):
@@ -113,8 +114,12 @@ def ask(
         except json.JSONDecodeError:
             pass
 
-    model_path = str(resolve_hf_snapshot(base_model))
-    engine = SharedGemma4Engine.from_pretrained(model_path, str(adapter_dir))
+    engine = SharedGemma4Engine.from_pretrained(
+        base_model,
+        adapter_dir,
+        adapter_subfolder=subfolder,
+        adapter_revision=revision,
+    )
     resp = engine.decide(Request.model_validate({"state": parsed_state, "questions": questions}))
 
     if as_json:
@@ -137,8 +142,10 @@ def ask(
 
 @app.command("eval")
 def evaluate_golden(
-    adapter_dir: Path = typer.Argument(..., help="Path to extracted SVQ-LoRA adapter directory"),
+    adapter_dir: str = typer.Argument(..., help="Local adapter directory or Hugging Face repo ID"),
     base_model: str = typer.Option(DEFAULT_BASE_MLX, help="Unsloth MLX base model path or HF repo ID"),
+    subfolder: Optional[str] = typer.Option(None, help="Adapter subfolder (e.g. compact, balanced, high)"),
+    revision: Optional[str] = typer.Option(None, help="Optional HF revision for adapter repo"),
     strands_model: str = typer.Option(DEFAULT_STRANDS, help="Strands Decider v2 path containing golden_vectors.jsonl"),
     max_state_len: int = typer.Option(32768, help="Max state token length to evaluate"),
     limit: Optional[int] = typer.Option(None, help="Optional max number of rows"),
@@ -151,8 +158,12 @@ def evaluate_golden(
     from .extract import resolve_hf_snapshot
 
     strands_snap = resolve_hf_snapshot(strands_model)
-    model_path = str(resolve_hf_snapshot(base_model))
-    engine = SharedGemma4Engine.from_pretrained(model_path, str(adapter_dir))
+    engine = SharedGemma4Engine.from_pretrained(
+        base_model,
+        adapter_dir,
+        adapter_subfolder=subfolder,
+        adapter_revision=revision,
+    )
 
     with open(strands_snap / "golden_vectors.jsonl") as f:
         rows = [
@@ -192,17 +203,22 @@ def evaluate_golden(
 
 @app.command("demo-parallel")
 def demo_parallel(
-    adapter_dir: Path = typer.Argument(..., help="Path to extracted SVQ-LoRA adapter directory"),
+    adapter_dir: str = typer.Argument(..., help="Local adapter directory or Hugging Face repo ID"),
     base_model: str = typer.Option(DEFAULT_BASE_MLX, help="Unsloth MLX base model path or HF repo ID"),
+    subfolder: Optional[str] = typer.Option(None, help="Adapter subfolder (e.g. compact, balanced, high)"),
+    revision: Optional[str] = typer.Option(None, help="Optional HF revision for adapter repo"),
 ):
     """Run Gemma 4 E2B-it text generation and Decision queries concurrently on shared weights."""
     import mlx.core as mx
 
     from .engine import SharedGemma4Engine
-    from .extract import resolve_hf_snapshot
 
-    model_path = str(resolve_hf_snapshot(base_model))
-    engine = SharedGemma4Engine.from_pretrained(model_path, str(adapter_dir))
+    engine = SharedGemma4Engine.from_pretrained(
+        base_model,
+        adapter_dir,
+        adapter_subfolder=subfolder,
+        adapter_revision=revision,
+    )
     base_mem = mx.get_active_memory() / 1e6
     typer.echo(
         f"Loaded shared model + adapter ({engine.adapter.memory_bytes()/1e6:.1f} MB adapter) "
@@ -276,8 +292,10 @@ def demo_parallel(
 
 @app.command()
 def serve(
-    adapter_dir: Path = typer.Argument(..., help="Path to extracted SVQ-LoRA adapter directory"),
+    adapter_dir: str = typer.Argument(..., help="Local adapter directory or Hugging Face repo ID"),
     base_model: str = typer.Option(DEFAULT_BASE_MLX, help="Unsloth MLX base model path or HF repo ID"),
+    subfolder: Optional[str] = typer.Option(None, help="Adapter subfolder (e.g. compact, balanced, high)"),
+    revision: Optional[str] = typer.Option(None, help="Optional HF revision for adapter repo"),
     host: str = typer.Option("127.0.0.1", help="Bind host"),
     port: int = typer.Option(8000, help="Bind port"),
     multimodal: bool = typer.Option(False, help="Load with mlx_vlm for image decision support"),
@@ -288,11 +306,13 @@ def serve(
     from pydantic import BaseModel
 
     from .engine import SharedGemma4Engine
-    from .extract import resolve_hf_snapshot
 
-    model_path = str(resolve_hf_snapshot(base_model))
     engine = SharedGemma4Engine.from_pretrained(
-        model_path, str(adapter_dir), multimodal=multimodal
+        base_model,
+        adapter_dir,
+        adapter_subfolder=subfolder,
+        adapter_revision=revision,
+        multimodal=multimodal,
     )
 
     api = FastAPI(title="gemma-decision-mlx")

@@ -1,0 +1,87 @@
+gemma-decision-mlx / gemma-4-E2B-it-UD-MLX-4bit-decision
+
+Licensed under the Apache License, Version 2.0 (the "License").
+See the LICENSE file for the full text of the Apache License 2.0.
+
+================================================================================
+UPSTREAM MODEL ATTRIBUTION AND MODIFICATIONS
+================================================================================
+
+The adapters in `gemma-4-E2B-it-UD-MLX-4bit-decision` and the inference runtime
+in `gemma-decision-mlx` are derived from and built to operate with the following
+Apache-2.0 licensed upstream models:
+
+1. StrandsAgents/strands-decider-E2B-gemma4-v2-2611
+   - Repository: https://huggingface.co/StrandsAgents/strands-decider-E2B-gemma4-v2-2611
+   - Code: https://github.com/strands-labs/strands-decider
+   - Revision used: eca68159a790d1e7ff93559d166dc3fbe24d5975
+   - License: Apache License 2.0
+   - Upstream NOTICE (preserved verbatim per Apache License 2.0 Section 4(d)):
+
+     > Strands Decider v2 E2B
+     >
+     > Derived from google/gemma-4-E2B-it, revision 3e22461f65e89153144f8adb70e3b8c2cc9845a7,
+     > under the Apache License 2.0 (https://ai.google.dev/gemma/docs/gemma_4_license).
+     >
+     > Modifications: the text decoder was fine-tuned, and a decision readout of 255 rows,
+     > one per answer code, takes the place of the generation output layer; it started from
+     > the tied output-embedding rows of those codes. Every layer reads the prompt with the
+     > decision interface's prefix-bidirectional attention. Every other part of the base
+     > model, its image and audio input layers where it has them, is the base model's,
+     > unchanged.
+     >
+     > Gemma is a trademark of Google LLC. No affiliation with or endorsement by Google
+     > is implied.
+
+2. google/gemma-4-E2B-it
+   - Repository: https://huggingface.co/google/gemma-4-E2B-it
+   - Revision used for weight-diff verification and bootstrap extraction:
+     4adf15748de9e1a0097b6274cee9c15836c41c37
+   - License: Apache License 2.0 (https://ai.google.dev/gemma/docs/gemma_4_license)
+
+3. unsloth/gemma-4-E2B-it-UD-MLX-4bit
+   - Repository: https://huggingface.co/unsloth/gemma-4-E2B-it-UD-MLX-4bit
+   - Revision used as quantization target:
+     4d0996cddd2f1fd9a28a9c76643b5a2bdbb51feb
+   - License: Apache License 2.0 (https://ai.google.dev/gemma/docs/gemma_4_license)
+
+================================================================================
+MODIFICATIONS MADE BY THIS PROJECT
+================================================================================
+
+- Extracted low-rank, 4-bit quantized SVQ-LoRA adapters (`U @ diag(s) @ Vt`)
+  for the 275 modified text-decoder linear projections targeting
+  `unsloth/gemma-4-E2B-it-UD-MLX-4bit`, using closed-form covariance-weighted
+  quantization-compensated SVD (QSVD) on `W_strands - dequant(W_q)`.
+- Bundled the 255-row `readout.weight` (`[255, 1536]`, bf16) and `decision_config`
+  parameters (`strands-chat` prompt format, 255 answer codes, `prefix_bidir`
+  attention mode, `final_logit_softcapping=30.0`, `temperature=1.5456`) from
+  `StrandsAgents/strands-decider-E2B-gemma4-v2-2611` into each adapter bundle.
+- Implemented an MLX runtime (`gemma-decision-mlx`) that applies the adapter
+  functionally on top of shared read-only quantized base weights without
+  mutating the base model, enabling concurrent generative and decision inference.
+
+================================================================================
+CALIBRATION DATA PROVENANCE
+================================================================================
+
+- databricks/databricks-dolly-15k
+  - Repository: https://huggingface.co/datasets/databricks/databricks-dolly-15k
+  - Revision used: bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a
+  - Owner: Databricks, Inc.
+  - License: Creative Commons Attribution-ShareAlike 3.0 Unported (CC BY-SA 3.0)
+    (https://creativecommons.org/licenses/by-sa/3.0/legalcode)
+  - Usage: 64 English prompts from this dataset were passed through the model
+    during offline adapter extraction solely to compute per-layer second-moment
+    input activation covariance matrices for QSVD weighting. No text, labels,
+    or records from the dataset are redistributed in this repository or in the
+    released adapter files.
+
+================================================================================
+TRADEMARK NOTICE
+================================================================================
+
+Gemma is a trademark of Google LLC. Strands Agents / Strands Decider are
+associated with Strands Labs. Unsloth is associated with Unsloth AI.
+No affiliation with or endorsement by Google LLC, Strands Labs, Unsloth AI,
+or Databricks, Inc. is implied.

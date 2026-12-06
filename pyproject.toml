@@ -1,17 +1,19 @@
 [project]
 name = "gemma-decision-mlx"
 version = "0.1.0"
-description = "Memory-shared MLX decision model interface and QLoRA adapter for unsloth/gemma-4-E2B-it-UD-MLX-4bit"
+description = "Memory-shared MLX decision model interface and QSVD/SVQ-LoRA adapters for unsloth/gemma-4-E2B-it-UD-MLX-4bit"
 readme = "README.md"
+license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
 dependencies = [
-    "mlx>=0.32.0",
-    "mlx-lm>=0.32.0",
-    "mlx-vlm>=0.8.0",
+    "mlx>=0.32.5,<0.33",
+    "mlx-lm>=0.32.2,<0.33",
+    "mlx-vlm>=0.8.3,<0.9",
     "numpy>=2.0.0",
-    "safetensors>=0.7.0",
+    "safetensors>=0.8.0",
     "tokenizers>=0.20.0",
     "transformers>=5.0.0",
+    "huggingface-hub>=2.0.0",
     "pydantic>=2.0.0",
     "pillow>=10.0.0",
     "typer>=0.12.0",

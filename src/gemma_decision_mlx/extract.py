@@ -17,8 +17,12 @@ stays well within a 16 GB Apple Silicon machine.
 from __future__ import annotations
 
 import glob
+import importlib.metadata as importlib_metadata
 import json
+import os
+import platform
 import struct
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -185,20 +189,61 @@ class StreamingSafeTensorReader:
         self.close()
 
 
-def resolve_hf_snapshot(repo_or_path: str) -> Path:
-    """Resolve either a local directory path or a locally cached Hugging Face repo ID."""
+def _hf_hub_cache_dir() -> Path:
+    if os.environ.get("HF_HUB_CACHE"):
+        return Path(os.environ["HF_HUB_CACHE"]).expanduser()
+    if os.environ.get("HF_HOME"):
+        return Path(os.environ["HF_HOME"]).expanduser() / "hub"
+    return Path.home() / ".cache/huggingface/hub"
+
+
+def resolve_hf_snapshot(
+    repo_or_path: str,
+    *,
+    repo_type: Literal["model", "dataset"] = "model",
+    revision: Optional[str] = None,
+) -> Path:
+    """Resolve either a local directory path or a locally cached Hugging Face repo snapshot."""
     p = Path(repo_or_path).expanduser()
     if p.exists():
         return p
-    cache_name = f"models--{repo_or_path.replace('/', '--')}"
-    matches = sorted(
-        glob.glob(str(Path.home() / ".cache/huggingface/hub" / cache_name / "snapshots/*"))
-    )
+    prefix = "datasets" if repo_type == "dataset" else "models"
+    repo_dir = _hf_hub_cache_dir() / f"{prefix}--{repo_or_path.replace('/', '--')}"
+    if revision:
+        rev_dir = repo_dir / "snapshots" / revision
+        if rev_dir.exists():
+            return rev_dir
+    ref_main = repo_dir / "refs" / "main"
+    if ref_main.is_file():
+        ref_sha = ref_main.read_text().strip()
+        cand = repo_dir / "snapshots" / ref_sha
+        if cand.exists():
+            return cand
+    matches = sorted(glob.glob(str(repo_dir / "snapshots/*")))
     if matches:
         return Path(matches[-1])
     raise FileNotFoundError(
         f"Could not find local path or cached HF snapshot for {repo_or_path!r}"
     )
+
+
+def _snapshot_revision(path: Path) -> Optional[str]:
+    if path.parent.name == "snapshots" and len(path.name) >= 7:
+        return path.name
+    return None
+
+
+def _collect_software_versions() -> dict[str, str]:
+    versions = {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+    }
+    for pkg in ("mlx", "mlx-lm", "mlx-vlm", "numpy", "safetensors", "transformers", "huggingface-hub"):
+        try:
+            versions[pkg] = importlib_metadata.version(pkg)
+        except importlib_metadata.PackageNotFoundError:
+            pass
+    return versions
 
 
 def fast_exact_top_svd(
@@ -233,22 +278,29 @@ def _load_calibration_prompts(
     tokenizer,
     n_samples: int = 64,
     custom_prompts: Optional[Sequence[str]] = None,
-) -> list[list[int]]:
+) -> tuple[list[list[int]], dict[str, Optional[str]]]:
     """Build generic strands-chat calibration token sequences (disjoint from golden vectors)."""
     texts: list[str] = []
+    calib_meta: dict[str, Optional[str]] = {"source": "builtin", "revision": None}
     if custom_prompts:
         texts.extend(custom_prompts)
+        calib_meta["source"] = "custom"
     else:
         dolly_files = sorted(
             glob.glob(
                 str(
-                    Path.home()
-                    / ".cache/huggingface/hub/datasets--databricks--databricks-dolly-15k/snapshots/*/*.jsonl"
+                    _hf_hub_cache_dir()
+                    / "datasets--databricks--databricks-dolly-15k/snapshots/*/*.jsonl"
                 )
             )
         )
         if dolly_files:
-            with open(dolly_files[-1]) as f:
+            dolly_path = Path(dolly_files[-1])
+            calib_meta = {
+                "source": "databricks/databricks-dolly-15k",
+                "revision": _snapshot_revision(dolly_path.parent),
+            }
+            with open(dolly_path) as f:
                 for line in f:
                     row = json.loads(line)
                     body = f"{row.get('context') or row.get('instruction', '')}\n{row.get('response', '')}".strip()
@@ -277,7 +329,7 @@ def _load_calibration_prompts(
             prompts.append(ids)
         if len(prompts) >= n_samples:
             break
-    return prompts
+    return prompts, calib_meta
 
 
 def _collect_activation_covariance(
@@ -286,9 +338,9 @@ def _collect_activation_covariance(
     bootstrap_adapter: Optional[SVQLoRAAdapter],
     n_samples: int = 64,
     custom_prompts: Optional[Sequence[str]] = None,
-) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Optional[str]]]:
     """Collect GPU-accumulated input RMS and full covariance C_x across all 35 layers."""
-    prompts = _load_calibration_prompts(
+    prompts, calib_meta = _load_calibration_prompts(
         tokenizer, n_samples=n_samples, custom_prompts=custom_prompts
     )
     g4 = mlx_model.language_model.model
@@ -397,7 +449,7 @@ def _collect_activation_covariance(
     cov = {
         k: (np.array(cov_sums[k], dtype=np.float64) / counts[k]) for k in cov_sums
     }
-    return rms, cov
+    return rms, cov, calib_meta
 
 
 def _dequantize_mlx_linear(g4: nn.Module, layer_idx: int, subpath: str) -> np.ndarray:
@@ -450,6 +502,8 @@ def extract_svq_lora_adapter(
     t0 = time.perf_counter()
     modules: dict[str, SVQLoRAModule] = {}
     ranks_used: dict[str, int] = {}
+    target_snap: Optional[Path] = None
+    calib_meta: dict[str, Optional[str]] = {"source": None, "revision": None}
 
     if ext_method == "svd":
         with (
@@ -513,7 +567,7 @@ def extract_svq_lora_adapter(
         boot_adapter.eval()
 
         # Step 2: Collect activation RMS + full covariance C_x on generic prompts
-        rms, cov = _collect_activation_covariance(
+        rms, cov, calib_meta = _collect_activation_covariance(
             mlx_model, tokenizer, boot_adapter, n_samples=calib_samples
         )
         del boot_adapter, boot_mods
@@ -610,6 +664,17 @@ def extract_svq_lora_adapter(
         "base_model": target_mlx_model,
         "reference_base": str(base_model_dir),
         "reference_decider": str(strands_model_dir),
+        "provenance": {
+            "base_model": target_mlx_model,
+            "base_model_revision": _snapshot_revision(target_snap) if target_snap else None,
+            "reference_base": str(base_model_dir),
+            "reference_base_revision": _snapshot_revision(base_snap),
+            "reference_decider": str(strands_model_dir),
+            "reference_decider_revision": _snapshot_revision(strands_snap),
+            "calibration_dataset": calib_meta["source"],
+            "calibration_dataset_revision": calib_meta["revision"],
+        },
+        "software_versions": _collect_software_versions(),
         "prompt": dcfg.get("prompt", "strands-chat"),
         "attention_mode": dcfg.get("attention_mode", "prefix_bidir"),
         "pooling": dcfg.get("pooling", "last"),

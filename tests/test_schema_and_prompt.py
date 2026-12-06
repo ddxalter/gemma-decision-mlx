@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import glob
 import json
 import math
+import os
+from pathlib import Path
+from typing import Optional
 
 import pytest
 from tokenizers import Tokenizer
@@ -22,9 +24,23 @@ from gemma_decision_mlx.schema import (
     build_answer,
 )
 
-STRANDS_DIRS = glob.glob(
-    "/Users/xalter/.cache/huggingface/hub/models--StrandsAgents--strands-decider-E2B-gemma4-v2-2611/snapshots/*"
-)
+
+def _find_cached_snapshot(repo_id: str) -> Optional[Path]:
+    hub = (
+        Path(os.environ["HF_HUB_CACHE"]).expanduser()
+        if os.environ.get("HF_HUB_CACHE")
+        else (
+            Path(os.environ["HF_HOME"]).expanduser() / "hub"
+            if os.environ.get("HF_HOME")
+            else Path.home() / ".cache/huggingface/hub"
+        )
+    )
+    snaps = sorted((hub / f"models--{repo_id.replace('/', '--')}" / "snapshots").glob("*"))
+    return snaps[-1] if snaps else None
+
+
+STRANDS_SNAP = _find_cached_snapshot("StrandsAgents/strands-decider-E2B-gemma4-v2-2611")
+STRANDS_DIRS = [str(STRANDS_SNAP)] if STRANDS_SNAP else []
 
 
 def test_default_answer_codes_match_strands_config():

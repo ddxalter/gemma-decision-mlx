@@ -2,22 +2,46 @@
 
 from __future__ import annotations
 
-import glob
 import json
+import os
 import threading
 import time
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import pytest
 
-ADAPTER_DIR = Path(__file__).resolve().parent.parent / "adapters" / "balanced"
-STRANDS_DIRS = glob.glob(
-    "/Users/xalter/.cache/huggingface/hub/models--StrandsAgents--strands-decider-E2B-gemma4-v2-2611/snapshots/*"
-)
-UNSLOTH_DIRS = glob.glob(
-    "/Users/xalter/.cache/huggingface/hub/models--unsloth--gemma-4-E2B-it-UD-MLX-4bit/snapshots/*"
-)
+
+def _find_cached_snapshot(repo_id: str) -> Optional[Path]:
+    hub = (
+        Path(os.environ["HF_HUB_CACHE"]).expanduser()
+        if os.environ.get("HF_HUB_CACHE")
+        else (
+            Path(os.environ["HF_HOME"]).expanduser() / "hub"
+            if os.environ.get("HF_HOME")
+            else Path.home() / ".cache/huggingface/hub"
+        )
+    )
+    snaps = sorted((hub / f"models--{repo_id.replace('/', '--')}" / "snapshots").glob("*"))
+    return snaps[-1] if snaps else None
+
+
+def _resolve_default_adapter_dir() -> Path:
+    if os.environ.get("GEMMA_DECISION_ADAPTER_DIR"):
+        return Path(os.environ["GEMMA_DECISION_ADAPTER_DIR"]).expanduser()
+    root = Path(__file__).resolve().parent.parent
+    for cand in (root / "adapters" / "balanced", root / "hf_release" / "balanced"):
+        if (cand / "adapter_config.json").is_file():
+            return cand
+    return root / "adapters" / "balanced"
+
+
+ADAPTER_DIR = _resolve_default_adapter_dir()
+STRANDS_SNAP = _find_cached_snapshot("StrandsAgents/strands-decider-E2B-gemma4-v2-2611")
+UNSLOTH_SNAP = _find_cached_snapshot("unsloth/gemma-4-E2B-it-UD-MLX-4bit")
+STRANDS_DIRS = [str(STRANDS_SNAP)] if STRANDS_SNAP else []
+UNSLOTH_DIRS = [str(UNSLOTH_SNAP)] if UNSLOTH_SNAP else []
 
 
 def _has_metal() -> bool:

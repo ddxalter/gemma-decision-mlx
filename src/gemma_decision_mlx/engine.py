@@ -609,29 +609,55 @@ class SharedGemma4Engine:
         base_model_path: str,
         adapter_path: str,
         *,
+        adapter_subfolder: Optional[str] = None,
+        base_revision: Optional[str] = None,
+        adapter_revision: Optional[str] = None,
         multimodal: bool = False,
         max_decision_length: int = 32768,
     ) -> "SharedGemma4Engine":
-        """Load the base Unsloth MLX model once and attach the SVQ-LoRA decision adapter."""
+        """Load the base Unsloth MLX model once and attach the SVQ-LoRA decision adapter.
+
+        Both `base_model_path` and `adapter_path` accept either a local directory or a
+        Hugging Face Hub repo ID. When loading from a multi-preset HF adapter repo, pass
+        `adapter_subfolder="compact" | "balanced" | "high"`.
+        """
+        from .extract import resolve_hf_snapshot
+
+        display_name = base_model_path
+        resolved_base = base_model_path
+        try:
+            resolved_base = str(
+                resolve_hf_snapshot(base_model_path, revision=base_revision)
+            )
+        except FileNotFoundError:
+            # Let mlx_lm / mlx_vlm download from Hugging Face Hub directly
+            resolved_base = base_model_path
+
         if multimodal:
             import mlx_vlm
 
-            model, processor = mlx_vlm.load(base_model_path)
+            load_kwargs = {"revision": base_revision} if base_revision and resolved_base == base_model_path else {}
+            model, processor = mlx_vlm.load(resolved_base, **load_kwargs)
             tokenizer = getattr(processor, "tokenizer", processor)
         else:
             import mlx_lm
 
-            model, tokenizer = mlx_lm.load(base_model_path)
+            load_kwargs = {"revision": base_revision} if base_revision and resolved_base == base_model_path else {}
+            model, tokenizer = mlx_lm.load(resolved_base, **load_kwargs)
             processor = None
 
         mx.eval(model.parameters())
-        adapter = SVQLoRAAdapter.load(adapter_path)
+        adapter = SVQLoRAAdapter.load(
+            adapter_path,
+            subfolder=adapter_subfolder,
+            revision=adapter_revision,
+        )
         return cls(
             model=model,
             tokenizer=tokenizer,
             adapter=adapter,
             processor=processor,
-            model_name=base_model_path,
+            model_name=display_name,
             max_decision_length=max_decision_length,
         )
 

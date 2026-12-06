@@ -199,8 +199,23 @@ class SVQLoRAAdapter:
         return out_dir
 
     @classmethod
-    def load(cls, directory: Union[str, Path]) -> "SVQLoRAAdapter":
-        in_dir = Path(directory)
+    def load(
+        cls,
+        directory_or_repo: Union[str, Path],
+        *,
+        subfolder: Optional[str] = None,
+        revision: Optional[str] = None,
+    ) -> "SVQLoRAAdapter":
+        """Load an SVQ-LoRA adapter from a local directory or a Hugging Face Hub repo ID.
+
+        Examples:
+            SVQLoRAAdapter.load("adapters/balanced")
+            SVQLoRAAdapter.load("hf_release", subfolder="balanced")
+            SVQLoRAAdapter.load("<user>/gemma-4-E2B-it-UD-MLX-4bit-decision", subfolder="balanced")
+        """
+        in_dir = _resolve_adapter_dir(
+            directory_or_repo, subfolder=subfolder, revision=revision
+        )
         with open(in_dir / "adapter_config.json") as f:
             cfg = json.load(f)
         tensors = mx.load(str(in_dir / "adapter.safetensors"))
@@ -227,3 +242,41 @@ class SVQLoRAAdapter:
         adapter = cls(modules=modules, readout_weight=readout_weight, config=cfg)
         adapter.eval()
         return adapter
+
+
+def _resolve_adapter_dir(
+    directory_or_repo: Union[str, Path],
+    *,
+    subfolder: Optional[str] = None,
+    revision: Optional[str] = None,
+) -> Path:
+    local = Path(directory_or_repo).expanduser()
+    if subfolder:
+        candidate = local / subfolder
+        if (candidate / "adapter_config.json").is_file():
+            return candidate
+    if (local / "adapter_config.json").is_file():
+        return local
+
+    # Fallback: resolve from Hugging Face Hub (uses local cache first, downloads if online)
+    from huggingface_hub import snapshot_download
+
+    allow_patterns = (
+        [f"{subfolder}/adapter.safetensors", f"{subfolder}/adapter_config.json"]
+        if subfolder
+        else ["adapter.safetensors", "adapter_config.json"]
+    )
+    snap = Path(
+        snapshot_download(
+            repo_id=str(directory_or_repo),
+            revision=revision,
+            allow_patterns=allow_patterns,
+        )
+    )
+    target = snap / subfolder if subfolder else snap
+    if not (target / "adapter_config.json").is_file():
+        raise FileNotFoundError(
+            f"adapter_config.json not found in {target} "
+            f"(directory_or_repo={directory_or_repo!r}, subfolder={subfolder!r})"
+        )
+    return target
